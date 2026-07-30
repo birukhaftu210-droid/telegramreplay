@@ -34,6 +34,12 @@ session_string = os.environ["TELEGRAM_SESSION"]
 
 REPLY_MESSAGE = "ሰላም! መልዕክትዎ ደርሶኛል። እባክዎ ጥቂት ሰከንዶችን ይጠብቁ፣ አሁን እመልስልዎታለሁ። ⏳"
 
+# 🔧 3. Python 3.11+ ላይ asyncio.get_event_loop() በራሱ loop ስለማይፈጥር
+#    (Python 3.14 ላይ ሙሉ በሙሉ ተወግዷል)፣ Telethon client ከመፍጠራችን በፊት
+#    loop በግልፅ መፍጠር/ማዘጋጀት አለብን፣ አለበለዚያ "no current event loop" ስህተት ይመጣል።
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+
 client = TelegramClient(StringSession(session_string), api_id, api_hash)
 replied_users = set()
 
