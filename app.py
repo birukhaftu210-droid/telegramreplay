@@ -3,7 +3,7 @@ import asyncio
 from datetime import datetime, timezone
 from threading import Thread
 from flask import Flask
-from telethon import TelegramClient, events, Button
+from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from supabase import create_client, Client
 
@@ -283,18 +283,19 @@ async def handle_away_command(event):
             print(f"❌ /stats ስህተት፦ {e}")
 
     elif text == "/all":
-        # ትዕዛዞቹን እንደ (tap-to-send) buttons እናሳያለን፤ ስትነካቸው በቀጥታ ያንን ትዕዛዝ
-        # እንደላክህው ተቆጥሮ ወዲያውኑ ይሰራል (ከላይ ባሉት elif ቅርንጫፎች በኩል)።
-        buttons = [
-            [Button.text("/on", resize=True), Button.text("/off", resize=True)],
-            [Button.text("/stats", resize=True), Button.text("/setreply", resize=True)],
-            [Button.text("/all", resize=True)],
-        ]
-        await event.reply(
-            "📋 ትዕዛዞች፦ ከታች ያለውን ተጭነህ በቀጥታ ላክ።",
-            buttons=buttons,
+        # NOTE: Telegram custom/inline keyboards ከ bot account ብቻ ነው የሚሰሩት፤
+        # ከ userbot (ራስህ) ሲላክ አይታይም/አይሰራም። ስለዚህ በጽሑፍ ብቻ ዝርዝር እናሳያለን።
+        all_text = (
+            "📋 **ያሉት ትዕዛዞች**\n\n"
+            "🌙 /on — Away mode ማብራት (auto-reply ይጀምራል)\n"
+            "✅ /off — Away mode ማጥፋት (auto-reply ይቆማል)\n"
+            "📊 /stats — bot stats ማየት\n"
+            "✏️ /setreply — default reply message መቀየር\n"
+            "❌ /cancel — /setreply ሲጠየቅ ለማቆም\n"
+            "📋 /all — ይህን ዝርዝር እንደገና ማየት"
         )
-        print("📋 /all keyboard ተልኳል።")
+        await event.reply(all_text)
+        print("📋 /all ዝርዝር ተልኳል።")
 
 
 async def startup_load_replied_users():
