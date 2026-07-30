@@ -6,8 +6,6 @@ from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateStatusRequest
 
-# 🌐 1. Render ላይ "Web Service" ተጠቅመው ካሰማሩ ወደብ (port) ክፍት ማድረግ ይፈልጋል
-#    (Background Worker ተጠቅመው ካሰማሩ ግን ይህ ክፍል ላያስፈልግ ይችላል)
 flask_app = Flask("")
 
 
@@ -26,30 +24,22 @@ def keep_alive():
     t.start()
 
 
-# 🔐 2. ምስጢራዊ መረጃዎችን ከ Render Environment Variables ማንበብ
-#    Render Dashboard > Environment ውስጥ እነዚህን ስሞች በዚሁ በትክክል ይፍጠሩ:
-#    API_ID, API_HASH, TELEGRAM_SESSION
 api_id = int(os.environ["API_ID"])
 api_hash = os.environ["API_HASH"]
 session_string = os.environ["TELEGRAM_SESSION"]
 
-REPLY_MESSAGE = "ሰላም! መልዕክትዎ ደርሶኛል። እባክዎ ጥቂት ሰከንዶችን ይጠብቁ፣ አሁን እመልስልዎታለሁ። ⏳"
+REPLY_MESSAGE = "ሰላም! 👋 መልዕክቱ ደርሶኛል። በቅርቡ እመለስልዎታለሁ፣እባክዎ ለጥቂት ደቂቃዎች ይጠብቁ። አመሰግናለው! "
 
-# ⏱️ Auto-reply መልዕክቱ በራሱ የሚጠፋበት ሰከንድ (Render Environment Variable: AUTO_DELETE_SECONDS)
-#    0 ካደረጉት ወይም ካልደረጉት (ነባሪ) አይጠፋም።
 AUTO_DELETE_SECONDS = int(os.environ.get("AUTO_DELETE_SECONDS", "0"))
 
-# 🔧 3. Python 3.11+ ላይ asyncio.get_event_loop() በራሱ loop ስለማይፈጥር
-#    (Python 3.14 ላይ ሙሉ በሙሉ ተወግዷል)፣ Telethon client ከመፍጠራችን በፊት
-#    loop በግልፅ መፍጠር/ማዘጋጀት አለብን፣ አለበለዚያ "no current event loop" ስህተት ይመጣል።
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
 
 client = TelegramClient(StringSession(session_string), api_id, api_hash)
-replied_users = set()
 
-# 🌙 4. Away Mode: auto-reply የሚሰራው እርስዎ "/away" ብለው ለራስዎ (Saved Messages)
-#    ሲልኩ ብቻ ነው። "/back" ብለው ሲልኩ ደግሞ ይጠፋል።
+MAX_REPLIES_PER_USER = 1
+replied_users = {}  
+
 away_mode = False
 
 
@@ -63,7 +53,7 @@ async def handle_incoming_message(event):
     if not sender or getattr(sender, "bot", False):
         return
 
-    if sender.id in replied_users:
+    if replied_users.get(sender.id, 0) >= MAX_REPLIES_PER_USER:
         return
 
     print(f"💬 አዲስ መልዕክት ከ {getattr(sender, 'first_name', 'ተጠቃሚ')} መጣ።")
@@ -72,7 +62,7 @@ async def handle_incoming_message(event):
         await asyncio.sleep(1)
         sent_message = await event.reply(REPLY_MESSAGE)
         print("📬 አውቶማቲክ ምላሽ ተልኳል።")
-        replied_users.add(sender.id)
+        replied_users[sender.id] = replied_users.get(sender.id, 0) + 1
 
         if AUTO_DELETE_SECONDS > 0:
             asyncio.create_task(delete_after_delay(sent_message, AUTO_DELETE_SECONDS))
@@ -95,23 +85,23 @@ async def handle_away_command(event):
     global away_mode
     text = event.raw_text.strip().lower()
 
-    if text == "/away":
+    if text == "/on":
         away_mode = True
         replied_users.clear()
         await event.reply("🌙 Away mode ነቅቷል! ከአሁን ጀምሮ አዳዲስ መልዕክቶች auto-reply ያገኛሉ።")
         print("🌙 Away mode: ON")
-    elif text == "/back":
+    elif text == "/of":
         away_mode = False
         await event.reply("✅ Away mode ጠፍቷል። ከአሁን ጀምሮ auto-reply አይላክም።")
         print("✅ Away mode: OFF")
 
 
-async def stay_offline():
-    """ Telegram ላይ status ሁልጊዜ 'offline' ሆኖ እንዲቆይ (ተቀባዮች 'online' ወይም 'last seen'
-        እንዳያዩ) በየተወሰነ ጊዜ በግድ offline ያደርገዋል። """
+async def stay_online():
+    """ Telegram ላይ status ሁልጊዜ 'online' ሆኖ እንዲቆይ (ተቀባዮች ሁልጊዜ 'online' ብቻ
+        እንዲያዩ) በየተወሰነ ጊዜ በግድ online ያደርገዋል። """
     while True:
         try:
-            await client(UpdateStatusRequest(offline=True))
+            await client(UpdateStatusRequest(offline=False))
         except Exception as e:
             print(f"❌ Status ማዘጋጀት አልተቻለም፦ {e}")
         await asyncio.sleep(30)
@@ -125,6 +115,6 @@ if __name__ == "__main__":
     client.start()
     print("✨ ሲስተሙ ዝግጁ ነው! አዳዲስ መልዕክቶችን በውስጥ መስመር እየጠበቀ ነው...")
 
-    loop.create_task(stay_offline())
+    loop.create_task(stay_online())
 
     client.run_until_disconnected()
