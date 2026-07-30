@@ -3,7 +3,7 @@ import asyncio
 from datetime import datetime, timezone
 from threading import Thread
 from flask import Flask
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 from supabase import create_client, Client
 
@@ -36,6 +36,7 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 REPLIED_TABLE = "replied_users"
 LOG_TABLE = "auto_replies_log"
+SETTINGS_TABLE = "bot_settings"
 
 # NOTE: በSupabase (SQL editor) ውስጥ የሚከተሉትን tables መፍጠር ያስፈልጋል፦
 #
@@ -54,6 +55,11 @@ LOG_TABLE = "auto_replies_log"
 #     message     text,
 #     sent_at     timestamptz default now(),
 #     deleted     boolean default false
+# );
+#
+# create table bot_settings (
+#     key   text primary key,
+#     value text
 # );
 
 REPLY_MESSAGE = (
@@ -75,6 +81,8 @@ MAX_REPLIES_PER_USER = 1
 replied_users = {}
 
 away_mode = False
+# /setreply ከተጠየቀ በኋላ የሚቀጥለውን ራስህ የላክኸውን መልዕክት እንደ አዲስ reply message ለመያዝ
+awaiting_new_reply = False
 
 
 # --- Supabase helper functions (sync client -> executor ውስጥ እናስኬዳቸዋለን) ---
@@ -138,6 +146,25 @@ async def db_get_stats():
     return await loop.run_in_executor(None, _db_stats_sync)
 
 
+def _db_load_reply_message_sync():
+    res = supabase.table(SETTINGS_TABLE).select("value").eq("key", "reply_message").execute()
+    return res.data[0]["value"] if res.data else None
+
+
+async def db_load_reply_message():
+    return await loop.run_in_executor(None, _db_load_reply_message_sync)
+
+
+def _db_save_reply_message_sync(new_text: str):
+    supabase.table(SETTINGS_TABLE).upsert(
+        {"key": "reply_message", "value": new_text}, on_conflict="key"
+    ).execute()
+
+
+async def db_save_reply_message(new_text: str):
+    await loop.run_in_executor(None, _db_save_reply_message_sync, new_text)
+
+
 @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def handle_incoming_message(event):
     if not away_mode:
@@ -156,7 +183,12 @@ async def handle_incoming_message(event):
 
     try:
         await asyncio.sleep(1)
-        sent_message = await event.reply(REPLY_MESSAGE)
+        # NOTE: እዚህ ላይ client.send_read_acknowledge() ወይም ማንኛውም "mark as read"
+        # የሚያደርግ ጥሪ ሆን ብለን አንጠቀምም -- ስለዚህ ላኪው መልዕክቱን እኛ እንዳነበብነው (read/seen)
+        # እንደ ✓✓ ሆኖ አይታየውም። send_message ብቻ እንልካለን።
+        sent_message = await client.send_message(
+            sender, REPLY_MESSAGE, reply_to=event.id
+        )
         print("📬 አውቶማቲክ ምላሽ ተልኳል።")
 
         new_count = replied_users.get(sender.id, 0) + 1
@@ -188,8 +220,30 @@ async def delete_after_delay(message, delay_seconds, log_id=None):
 
 @client.on(events.NewMessage(outgoing=True, chats="me"))
 async def handle_away_command(event):
-    global away_mode
-    text = event.raw_text.strip().lower()
+    global away_mode, awaiting_new_reply, REPLY_MESSAGE
+    original_text = event.raw_text.strip()
+    text = original_text.lower()
+
+    # --- /setreply flow: የሚቀጥለውን መልዕክት እንደ አዲስ default reply እንይዘዋለን ---
+    if awaiting_new_reply:
+        if text == "/cancel":
+            awaiting_new_reply = False
+            await event.reply("❌ ተሰርዟል። reply message አልተቀየረም።")
+            print("❌ /setreply ተሰርዟል።")
+        else:
+            REPLY_MESSAGE = original_text
+            awaiting_new_reply = False
+            try:
+                await db_save_reply_message(REPLY_MESSAGE)
+                await event.reply(
+                    "✅ Default reply message ተቀይሯል እና በ Supabase ውስጥ ተቀምጧል!\n\n"
+                    f"አዲሱ መልዕክት፦\n{REPLY_MESSAGE}"
+                )
+                print("✅ Reply message updated & persisted to Supabase.")
+            except Exception as e:
+                await event.reply(f"❌ Reply message ማስቀመጥ አልተቻለም፦ {e}")
+                print(f"❌ db_save_reply_message ስህተት፦ {e}")
+        return
 
     if text == "/on":
         away_mode = True
@@ -201,6 +255,14 @@ async def handle_away_command(event):
         away_mode = False
         await event.reply("✅ Away mode ጠፍቷል። ከአሁን ጀምሮ auto-reply አይላክም።")
         print("✅ Away mode: OFF")
+
+    elif text == "/setreply":
+        awaiting_new_reply = True
+        await event.reply(
+            "✏️ አዲሱን default reply message አሁን ላክልኝ (ወይም /cancel ብለህ አቁም)።\n\n"
+            f"የአሁኑ መልዕክት፦\n{REPLY_MESSAGE}"
+        )
+        print("✏️ /setreply ተጠይቋል፣ አዲስ reply message በመጠባበቅ ላይ...")
 
     elif text == "/stats":
         try:
@@ -220,6 +282,20 @@ async def handle_away_command(event):
             await event.reply(f"❌ Stats ማምጣት አልተቻለም፦ {e}")
             print(f"❌ /stats ስህተት፦ {e}")
 
+    elif text == "/all":
+        # ትዕዛዞቹን እንደ (tap-to-send) buttons እናሳያለን፤ ስትነካቸው በቀጥታ ያንን ትዕዛዝ
+        # እንደላክህው ተቆጥሮ ወዲያውኑ ይሰራል (ከላይ ባሉት elif ቅርንጫፎች በኩል)።
+        buttons = [
+            [Button.text("/on", resize=True), Button.text("/off", resize=True)],
+            [Button.text("/stats", resize=True), Button.text("/setreply", resize=True)],
+            [Button.text("/all", resize=True)],
+        ]
+        await event.reply(
+            "📋 ትዕዛዞች፦ ከታች ያለውን ተጭነህ በቀጥታ ላክ።",
+            buttons=buttons,
+        )
+        print("📋 /all keyboard ተልኳል።")
+
 
 async def startup_load_replied_users():
     """ Bot ሲነሳ ካለፈው session (Supabase ውስጥ ያሉ) replied users ወደ memory cache ይጫናል። """
@@ -232,13 +308,35 @@ async def startup_load_replied_users():
         print(f"❌ ካለፈው session data መጫን አልተቻለም፦ {e}")
 
 
+async def startup_load_reply_message():
+    """ ከዚህ ቀደም /setreply ተጠቅመህ ካስቀመጥከው custom reply message ካለ ይጫነዋል፣
+    ካልሆነ ደግሞ ከላይ ያለው default REPLY_MESSAGE ጥቅም ላይ ይውላል። """
+    global REPLY_MESSAGE
+    try:
+        saved = await db_load_reply_message()
+        if saved:
+            REPLY_MESSAGE = saved
+            print("✏️ Custom reply message ከSupabase ተጭኗል።")
+        else:
+            print("ℹ️ Custom reply message አልተገኘም፣ default ጥቅም ላይ ይውላል።")
+    except Exception as e:
+        print(f"❌ reply message መጫን አልተቻለም፦ {e}")
+
+
+async def run_startup_tasks():
+    await asyncio.gather(
+        startup_load_replied_users(),
+        startup_load_reply_message(),
+    )
+
+
 if __name__ == "__main__":
     print("🚀 የአውቶማቲክ መልዕክት መላኪያ ኮዱ በተሳካ ሁኔታ ተነስቷል...")
 
     keep_alive()
 
     client.start()
-    loop.run_until_complete(startup_load_replied_users())
+    loop.run_until_complete(run_startup_tasks())
 
     print("✨ ሲስተሙ ዝግጁ ነው! አዳዲስ መልዕክቶችን በውስጥ መስመር እየጠበቀ ነው...")
 
