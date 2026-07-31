@@ -5,6 +5,8 @@ from threading import Thread
 from flask import Flask
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
+from telethon.tl.functions.account import UpdateStatusRequest, SetPrivacyRequest
+from telethon.tl.types import InputPrivacyKeyStatusTimestamp, InputPrivacyValueAllowAll
 from supabase import create_client, Client
 
 flask_app = Flask("")
@@ -37,6 +39,7 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 REPLIED_TABLE = "replied_users"
 LOG_TABLE = "auto_replies_log"
 SETTINGS_TABLE = "bot_settings"
+INCOMING_TABLE = "incoming_messages"
 
 # NOTE: በSupabase (SQL editor) ውስጥ የሚከተሉትን tables መፍጠር ያስፈልጋል፦
 #
@@ -60,6 +63,14 @@ SETTINGS_TABLE = "bot_settings"
 # create table bot_settings (
 #     key   text primary key,
 #     value text
+# );
+#
+# create table incoming_messages (
+#     id           bigserial primary key,
+#     user_id      bigint,
+#     first_name   text,
+#     message      text,
+#     received_at  timestamptz default now()
 # );
 
 REPLY_MESSAGE = (
@@ -165,20 +176,40 @@ async def db_save_reply_message(new_text: str):
     await loop.run_in_executor(None, _db_save_reply_message_sync, new_text)
 
 
+def _db_log_incoming_sync(user_id: int, first_name: str, message: str):
+    supabase.table(INCOMING_TABLE).insert({
+        "user_id": user_id,
+        "first_name": first_name,
+        "message": message,
+    }).execute()
+
+
+async def db_log_incoming_message(user_id: int, first_name: str, message: str):
+    await loop.run_in_executor(None, _db_log_incoming_sync, user_id, first_name, message)
+
+
 @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def handle_incoming_message(event):
-    if not away_mode:
-        return
-
     sender = await event.get_sender()
 
     if not sender or getattr(sender, "bot", False):
         return
 
+    first_name = getattr(sender, "first_name", "ተጠቃሚ")
+    message_text = event.raw_text or "[ያለ ጽሑፍ / media message]"
+
+    # ሁልጊዜ (away mode ጠፍቶም ቢሆን) ወደኔ የተላከውን መልዕክት Supabase ውስጥ እናስቀምጠዋለን
+    try:
+        await db_log_incoming_message(sender.id, first_name, message_text)
+    except Exception as e:
+        print(f"❌ incoming message ማስቀመጥ አልተቻለም፦ {e}")
+
+    if not away_mode:
+        return
+
     if replied_users.get(sender.id, 0) >= MAX_REPLIES_PER_USER:
         return
 
-    first_name = getattr(sender, "first_name", "ተጠቃሚ")
     print(f"💬 አዲስ መልዕክት ከ {first_name} መጣ።")
 
     try:
@@ -190,6 +221,7 @@ async def handle_incoming_message(event):
             sender, REPLY_MESSAGE, reply_to=event.id
         )
         print("📬 አውቶማቲክ ምላሽ ተልኳል።")
+        await set_offline()
 
         new_count = replied_users.get(sender.id, 0) + 1
         replied_users[sender.id] = new_count
@@ -331,6 +363,34 @@ async def run_startup_tasks():
     )
 
 
+async def set_offline():
+    """ Telegram/MTProto client ተገናኝቶ ባለበት ጊዜ account "online" ተብሎ ይታያል።
+    ይህንን ለማስቀረት (auto-reply ልንልክ ብንልም እንኳ) explicit ሆነን offline/last-seen
+    status እናዘጋጃለን። """
+    try:
+        await client(UpdateStatusRequest(offline=True))
+    except Exception as e:
+        print(f"❌ offline status ማዘጋጀት አልተቻለም፦ {e}")
+
+
+async def set_last_seen_privacy_everybody():
+    """ Last Seen & Online privacy setting-ን ወደ 'Everybody' ያደርገዋል፣ ስለዚህ
+    ትክክለኛው/ወቅታዊው last-seen ጊዜ (ለምሳሌ 'last seen just now') ለሌሎች ይታያል።
+    NOTE: 'just now' → 'recently' የሚለው ራሱ ጊዜ ሲያልፍ Telegram በራሱ የሚቀይረው
+    ነው፤ በኮድ ልንቆጣጠረው አንችልም -- online/offline እና ይህን privacy setting ብቻ
+    ነው ልንቆጣጠር የምንችለው። """
+    try:
+        await client(
+            SetPrivacyRequest(
+                key=InputPrivacyKeyStatusTimestamp(),
+                rules=[InputPrivacyValueAllowAll()],
+            )
+        )
+        print("👁️ Last Seen privacy → Everybody ተደርጓል።")
+    except Exception as e:
+        print(f"❌ Last Seen privacy ማዘጋጀት አልተቻለም፦ {e}")
+
+
 if __name__ == "__main__":
     print("🚀 የአውቶማቲክ መልዕክት መላኪያ ኮዱ በተሳካ ሁኔታ ተነስቷል...")
 
@@ -338,6 +398,8 @@ if __name__ == "__main__":
 
     client.start()
     loop.run_until_complete(run_startup_tasks())
+    loop.run_until_complete(set_last_seen_privacy_everybody())
+    loop.run_until_complete(set_offline())
 
     print("✨ ሲስተሙ ዝግጁ ነው! አዳዲስ መልዕክቶችን በውስጥ መስመር እየጠበቀ ነው...")
 
