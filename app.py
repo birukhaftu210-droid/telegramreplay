@@ -40,7 +40,14 @@ AUTO_DELETE_SECONDS = int(os.environ.get("AUTO_DELETE_SECONDS", "0"))
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
-client = TelegramClient(StringSession(session_string), api_id, api_hash, loop=loop)
+client = TelegramClient(
+    StringSession(session_string),
+    api_id,
+    api_hash,
+    loop=loop,
+    connection_retries=-1,
+    auto_reconnect=True
+)
 
 MAX_REPLIES_PER_USER = 1
 # in-memory cache: {user_id: reply_count}
