@@ -9,7 +9,6 @@ from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError, PeerFloodError
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateStatusRequest
-from telethon.tl.types import UserStatusOnline
 
 flask_app = Flask(__name__)
 
@@ -32,7 +31,6 @@ STATE_FILE = "state.json"
 TELEGRAM_SERVICE_ID = 777000
 MAX_REPLIES_PER_HOUR = 20       # በአንድ ሰዓት የሚላኩ ከፍተኛ ምላሾች
 COOLDOWN_SECONDS = 3 * 3600     # 3 ሰዓት (በሰከንድ: 10,800)
-ONLINE_GRACE_SECONDS = 5 * 60   # መልእክት ከላክህ በኋላ ለ5 ደቂቃ እንደ Online ይቆጠራል
 
 DEFAULT_REPLY = (
     "ሰላም! 👋 መልዕክቱ ደርሶኛል። "
@@ -47,7 +45,6 @@ def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
             data = json.load(f)
-            # የድሮው state.json list ከነበረ ወደ dictionary እንዲቀየር
             if isinstance(data.get("replied"), list):
                 data["replied"] = {}
             state.update(data)
@@ -69,7 +66,6 @@ awaiting_new_reply = False
 sent_times = []          # ባለፈው አንድ ሰዓት የተላኩ ምላሾች
 paused_until = 0         # FloodWait ሲመጣ እስከዚህ ጊዜ አንልክም
 last_offline_time = 0
-last_my_activity = 0     # አንተ ለመጨረሻ ጊዜ መልእክት የላክህበት ሰዓት
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
@@ -88,28 +84,13 @@ client = TelegramClient(
 
 async def set_offline(force=False):
     global last_offline_time
-    if not force and time.time() - last_offline_time < 3:
+    if not force and time.time() - last_offline_time < 15:
         return
     try:
         await client(UpdateStatusRequest(offline=True))
         last_offline_time = time.time()
     except Exception as e:
         print(f"❌ offline status ማዘጋጀት አልተቻለም፦ {e}")
-
-
-async def is_user_online():
-    """አንተ Online መሆንህን በሁለት መንገድ ያረጋግጣል"""
-    # 1. ባለፉት 5 ደቂቃዎች ውስጥ ለሌላ ሰው መልእክት ልከህ ከነበረ
-    if time.time() - last_my_activity < ONLINE_GRACE_SECONDS:
-        return True
-    # 2. Telegram ላይ አሁን Online status ላይ ከሆንክ
-    try:
-        me = await client.get_me()
-        if isinstance(me.status, UserStatusOnline):
-            return True
-    except Exception:
-        pass
-    return False
 
 
 def forget_sender(sender_id):
@@ -119,25 +100,12 @@ def forget_sender(sender_id):
         save_state()
 
 
-# አንተ መልእክት ስትልክ እንቅስቃሴህን መመዝገቢያ (Online መሆንህን ለማወቅ)
-@client.on(events.NewMessage(outgoing=True))
-async def track_outgoing_activity(event):
-    global last_my_activity
-    # Saved Messages (me) ውስጥ የምትጽፋቸው ትዕዛዞች እንደ Online አይቆጠሩም
-    if not event.is_private or event.chat_id != (await client.get_me()).id:
-        last_my_activity = time.time()
-
-
-# 1. Auto-reply
+# 1. Auto-reply (በየ 3 ሰዓቱ 1 ምላሽ)
 @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def handle_incoming_message(event):
     global paused_until
 
     if not state["away"] or time.time() < paused_until:
-        return
-
-    # አንተ Online ከሆንክ ኮዱ አይሰራም
-    if await is_user_online():
         return
 
     sender = await event.get_sender()
@@ -152,7 +120,7 @@ async def handle_incoming_message(event):
     now = time.time()
     uid = str(sender.id)
 
-    # ለዚህ ሰው መልስ ከተሰጠ 3 ሰዓት (COOLDOWN_SECONDS) ካልሞላው አይልክም
+    # ለዚህ ሰው መልስ ከተሰጠ 3 ሰዓት ካልሞላው አይልክም
     last_replied_time = state["replied"].get(uid, 0)
     if now - last_replied_time < COOLDOWN_SECONDS:
         return
@@ -168,11 +136,6 @@ async def handle_incoming_message(event):
 
     try:
         await asyncio.sleep(random.uniform(3, 8))
-        # ከጠበቀ በኋላ በድጋሚ አንተ በመሃል Online አለመሆንህን ያረጋግጣል
-        if await is_user_online():
-            forget_sender(sender.id)
-            return
-
         await event.reply(state["reply"])
         await set_offline()
     except FloodWaitError as e:
@@ -208,7 +171,7 @@ async def handle_command(event):
         state["away"] = True
         state["replied"] = {}
         save_state()
-        await event.reply("🌙 Away mode ነቅቷል! (በየ 3 ሰዓቱ 1 ምላሽ | Online ስትሆን ይቆማል)")
+        await event.reply("🌙 Away mode ነቅቷል! (በየ 3 ሰዓቱ 1 ምላሽ)")
     elif text == "of":
         state["away"] = False
         save_state()
@@ -219,10 +182,12 @@ async def handle_command(event):
             f"✏️ አዲሱን መልዕክት ላክ።\n\nየአሁኑ፦\n{state['reply']}"
         )
     elif text == "al":
-        await event.reply(f"on\nof\nsy\nal")
+        await event.reply(
+            f"on\nof\nal"
+        )
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
     client.start()
     loop.run_until_complete(set_offline())
-    print("✨ ሲስተሙ ዝግጁ ነው! (በየ 3 ሰዓቱ 1 ምላሽ + Online ሲሆን ይቆማል)")
+    print("✨ ሲስተሙ ዝግጁ ነው! (በየ 3 ሰዓቱ 1 ምላሽ)")
     client.run_until_disconnected()
