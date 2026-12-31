@@ -8,7 +8,11 @@ from upstash_redis import Redis
 from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError, PeerFloodError
 from telethon.sessions import StringSession
-from telethon.tl.functions.account import UpdateStatusRequest
+from telethon.tl.functions.account import UpdateStatusRequest, SetPrivacyRequest
+from telethon.tl.types import (
+    InputPrivacyKeyStatusTimestamp,
+    InputPrivacyValueAllowAll,
+)
 
 flask_app = Flask(__name__)
 
@@ -92,7 +96,6 @@ def clear_all_replied():
 awaiting_new_reply = False
 sent_times = []
 paused_until = 0
-last_offline_time = 0
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
@@ -109,15 +112,32 @@ client = TelegramClient(
 )
 
 
-async def set_offline(force=False):
-    global last_offline_time
-    if not force and time.time() - last_offline_time < 5:
-        return
+async def set_offline():
+    """ Telegram/MTProto client ተገናኝቶ ባለበት ጊዜ account "online" ተብሎ ይታያል።
+    ይህንን ለማስቀረት (auto-reply ልንልክ ብንልም እንኳ) explicit ሆነን offline/last-seen
+    status እናዘጋጃለን። """
     try:
         await client(UpdateStatusRequest(offline=True))
-        last_offline_time = time.time()
     except Exception as e:
         print(f"❌ offline status ማዘጋጀት አልተቻለም፦ {e}")
+
+
+async def set_last_seen_privacy_everybody():
+    """ Last Seen & Online privacy setting-ን ወደ 'Everybody' ያደርገዋል፣ ስለዚህ
+    ትክክለኛው/ወቅታዊው last-seen ጊዜ (ለምሳሌ 'last seen just now') ለሌሎች ይታያል።
+    NOTE: 'just now' → 'recently' የሚለው ራሱ ጊዜ ሲያልፍ Telegram በራሱ የሚቀይረው
+    ነው፤ በኮድ ልንቆጣጠረው አንችልም -- online/offline እና ይህን privacy setting ብቻ
+    ነው ልንቆጣጠር የምንችለው። """
+    try:
+        await client(
+            SetPrivacyRequest(
+                key=InputPrivacyKeyStatusTimestamp(),
+                rules=[InputPrivacyValueAllowAll()],
+            )
+        )
+        print("👁️ Last Seen privacy → Everybody ተደርጓል።")
+    except Exception as e:
+        print(f"❌ Last Seen privacy ማዘጋጀት አልተቻለም፦ {e}")
 
 
 # 1. Auto-reply (በየ 3 ሰዓቱ 1 ምላሽ)
@@ -218,6 +238,7 @@ async def handle_command(event):
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
     client.start()
+    loop.run_until_complete(set_last_seen_privacy_everybody())
     loop.run_until_complete(set_offline())
     print("✨ ሲስተሙ ከ Upstash Redis ጋር ተገናኝቶ ዝግጁ ሆኗል!")
     client.run_until_disconnected()
