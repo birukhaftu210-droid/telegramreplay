@@ -33,10 +33,7 @@ MAX_REPLIES_PER_HOUR = 20       # በአንድ ሰዓት የሚላኩ ከፍተ�
 COOLDOWN_SECONDS = 3 * 3600     # 3 ሰዓት (በሰከንድ: 10,800)
 
 DEFAULT_REPLY = (
-    "ሰላም! 👋 መልዕክቱ ደርሶኛል። "
-    "በቅርቡ እመልሳለው። "
-    "ለጥቂት ደቂቃዎች ይጠብቁ🕦 "
-    "እመሰግናለው! 🙏"
+    "ሰላም👋  መልዕክቱ ደርሶኛል! በቅርቡ እመልሳለው።"
 )
 
 
@@ -183,7 +180,7 @@ async def handle_command(event):
         )
     elif text == "al":
         await event.reply(
-            f"on\nof\nal"
+            f"on\nof\nsy\nal"
         )
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
