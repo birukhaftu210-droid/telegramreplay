@@ -180,10 +180,11 @@ async def handle_command(event):
 
     if awaiting_new_reply:
         awaiting_new_reply = False
-        if original and text not in ("on", "of", "sy", "al"):
+        if original and text not in ("on", "of", "sy", "ss", "al"):
             set_reply_message(original)
             await event.reply(f"✅ በቋሚነት ተቀይሯል!\n\nአዲሱ መልዕክት፦\n{original}")
             return
+
     if text == "on":
         set_away_enabled(True)
         clear_all_replied()
@@ -196,8 +197,24 @@ async def handle_command(event):
         await event.reply(
             f"✏️ አዲሱን መልዕክት ላክ።\n\nየአሁኑ፦\n{get_reply_message()}"
         )
+    elif text == "ss":
+        now = time.time()
+        status = "🌙 ON" if is_away_enabled() else "✅ OFF"
+        last_hour = sum(1 for t in sent_times if now - t < 3600)
+        stats = (
+            "📊 Status\n\n"
+            f"Away mode: {status}\n"
+            f"ባለፉት 3 ሰዓታት ምላሽ የተሰጣቸው፦ {len(redis.keys('replied:*'))}\n"
+            f"ባለፈው 1 ሰዓት የተላኩ፦ {last_hour}/{MAX_REPLIES_PER_HOUR}\n"
+        )
+        if now < paused_until:
+            stats += f"⏳ FloodWait፦ {int(paused_until - now)} ሰከንድ ቀርቷል\n"
+        stats += f"\nየምላሽ መልዕክት፦\n{get_reply_message()}"
+        await event.reply(stats)
     elif text == "al":
-        await event.reply("on\nof\nsy\nal")
+        await event.reply("on\nof\nsy\nss\nal")
+
+
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
     client.start()
