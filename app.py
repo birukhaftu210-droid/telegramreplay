@@ -1,4 +1,5 @@
 import os
+import time
 import asyncio
 from threading import Thread
 from flask import Flask
@@ -27,6 +28,12 @@ def keep_alive():
 api_id = int(os.environ["API_ID"])
 api_hash = os.environ["API_HASH"]
 session_string = os.environ["TELEGRAM_SESSION"]
+
+# መልእክቶች የሚላኩበት የቻናል ID (hac_90)
+LOG_CHANNEL = -1005837225894
+
+# ነጻ ሰርቨር RAM እንዳይሞላ ከፍተኛው የሚወርድ የፋይል መጠን (በ MB)
+MAX_FILE_SIZE_MB = 50
 
 REPLY_MESSAGE = (
     "ሰላም! 👋 መልዕክቱ ደርሶኛል። "
@@ -58,6 +65,15 @@ MAX_CACHE_SIZE = 500
 
 away_mode = True
 awaiting_new_reply = False
+last_offline_time = 0
+
+
+def is_file_within_limit(message):
+    """የፋይሉ መጠን ከተፈቀደው ገደብ በታች መሆኑን ያረጋግጣል"""
+    if message.file and message.file.size:
+        size_mb = message.file.size / (1024 * 1024)
+        return size_mb <= MAX_FILE_SIZE_MB
+    return True
 
 
 # 1. አዳዲስ የግል መልዕክቶችን መቀበል (ለ Auto-Reply፣ Anti-Delete እና View-Once)
@@ -86,20 +102,26 @@ async def handle_incoming_message(event):
         "message": event.message,
     }
 
-    # --- View-Once (በሰከንድ የሚጠፋ) ፎቶ/ቪዲዮ ከሆነ ወዲያውኑ ወደ Saved Messages ይልካል ---
+    # --- View-Once (በሰከንድ የሚጠፋ) ፎቶ/ቪዲዮ ከሆነ ወዲያውኑ ወደ LOG_CHANNEL ይልካል ---
     if getattr(event.media, "ttl_seconds", None):
         try:
-            file_path = await client.download_media(event.message)
-            if file_path:
-                caption = (
-                    f"⏱️ **View-Once ሚዲያ ተቀምጧል**\n"
-                    f"👤 **ላኪ፦** {sender_info}"
+            if not is_file_within_limit(event.message):
+                await client.send_message(
+                    LOG_CHANNEL,
+                    f"⏱️ **View-Once ሚዲያ (መጠኑ ከ {MAX_FILE_SIZE_MB}MB በላይ ስለሆነ አልወረደም)**\n👤 **ላኪ፦** {sender_info}"
                 )
-                await client.send_file("me", file_path, caption=caption)
-                await set_offline()
-                if os.path.exists(file_path):
-                    os.remove(file_path)
-                print(f"⏱️ ከ {first_name} የተላከ View-Once ሚዲያ ተቀምጧል።")
+            else:
+                file_path = await client.download_media(event.message)
+                if file_path:
+                    caption = (
+                        f"⏱️ **View-Once ሚዲያ ተቀምጧል**\n"
+                        f"👤 **ላኪ፦** {sender_info}"
+                    )
+                    await client.send_file(LOG_CHANNEL, file_path, caption=caption)
+                    if os.path.exists(file_path):
+                        os.remove(file_path)
+                    print(f"⏱️ ከ {first_name} የተላከ View-Once ሚዲያ ወደ ቻናል ተልኳል።")
+            await set_offline()
         except Exception as e:
             print(f"❌ View-Once ማውረድ አልተቻለም፦ {e}")
 
@@ -131,7 +153,7 @@ async def handle_incoming_message(event):
         print(f"❌ ስህተት አጋጥሟል፦ {e}")
 
 
-# 2. Anti-Delete Logger: ሰዎች መልዕክት ሲያጠፉ ወደ Saved Messages የሚልክ
+# 2. Anti-Delete Logger: ሰዎች መልዕክት ሲያጠፉ ወደ LOG_CHANNEL የሚልክ
 @client.on(events.MessageDeleted)
 async def handle_deleted_message(event):
     for deleted_id in event.deleted_ids:
@@ -141,30 +163,35 @@ async def handle_deleted_message(event):
 
             try:
                 if cached["media"]:
-                    file_path = await client.download_media(cached["message"])
                     caption = (
                         f"🗑️ **የተሰረዘ ሚዲያ (Anti-Delete)**\n"
                         f"👤 **ላኪ፦** {sender_info}\n"
                         f"💬 **ጽሑፍ፦** {cached['text'] if cached['text'] else '[ጽሑፍ የለውም]'}"
                     )
-                    if file_path:
-                        await client.send_file("me", file_path, caption=caption)
-                        await set_offline()
-                        if os.path.exists(file_path):
-                            os.remove(file_path)
+                    if is_file_within_limit(cached["message"]):
+                        file_path = await client.download_media(cached["message"])
+                        if file_path:
+                            await client.send_file(LOG_CHANNEL, file_path, caption=caption)
+                            if os.path.exists(file_path):
+                                os.remove(file_path)
+                        else:
+                            await client.send_message(LOG_CHANNEL, caption)
                     else:
-                        await client.send_message("me", caption)
-                        await set_offline()
+                        await client.send_message(
+                            LOG_CHANNEL,
+                            f"{caption}\n⚠️ *(ፋይሉ ከ {MAX_FILE_SIZE_MB}MB በላይ ስለሆነ አልወረደም)*"
+                        )
+                    await set_offline()
                 else:
                     alert_text = (
                         f"🗑️ **የተሰረዘ መልዕክት (Anti-Delete)**\n"
                         f"👤 **ላኪ፦** {sender_info}\n\n"
                         f"📝 **መልዕክቱ፦**\n{cached['text']}"
                     )
-                    await client.send_message("me", alert_text)
+                    await client.send_message(LOG_CHANNEL, alert_text)
                     await set_offline()
 
-                print(f"🚨 ከ {cached['sender_name']} የተሰረዘ መልዕክት ወደ Saved Messages ተልኳል።")
+                print(f"🚨 ከ {cached['sender_name']} የተሰረዘ መልዕክት ወደ ቻናል ተልኳል።")
             except Exception as e:
                 print(f"❌ የተሰረዘ መልዕክት መላክ አልተቻለም፦ {e}")
 
@@ -178,7 +205,7 @@ async def delete_after_delay(message, delay_seconds):
         print(f"❌ መልዕክት መሰረዝ አልተቻለም፦ {e}")
 
 
-# 3. የቁጥጥር ትዕዛዞች (Saved Messages ውስጥ የሚሰሩ)
+# 3. የቁጥጥር ትዕዛዞች (Saved Messages ውስጥ የሚሰሩ - የመጀመሪያና የመጨረሻ ፊደል ብቻ)
 @client.on(events.NewMessage(outgoing=True, chats="me"))
 async def handle_away_command(event):
     global away_mode, awaiting_new_reply, REPLY_MESSAGE
@@ -186,7 +213,7 @@ async def handle_away_command(event):
     text = original_text.lower()
 
     if awaiting_new_reply:
-        if text == "/cancel":
+        if text == "cl":
             awaiting_new_reply = False
             await event.reply("❌ ተሰርዟል። reply message አልተቀየረም።")
         else:
@@ -198,18 +225,18 @@ async def handle_away_command(event):
             )
         return
 
-    if text == "/on":
+    if text == "on":
         away_mode = True
         replied_users.clear()
         await event.reply("🌙 Away mode ነቅቷል! ከአሁን ጀምሮ አዳዲስ መልዕክቶች auto-reply ያገኛሉ።")
         print("🌙 Away mode: ON")
 
-    elif text == "/off":
+    elif text == "of":
         away_mode = False
         await event.reply("✅ Away mode ጠፍቷል። ከአሁን ጀምሮ auto-reply አይላክም።")
         print("✅ Away mode: OFF")
 
-    elif text == "/reset":
+    elif text == "rt":
         count = len(replied_users)
         replied_users.clear()
         await event.reply(
@@ -218,14 +245,14 @@ async def handle_away_command(event):
         )
         print("🔄 Replied users cache cleared.")
 
-    elif text == "/setreply":
+    elif text == "sy":
         awaiting_new_reply = True
         await event.reply(
-            "✏️ አዲሱን default reply message አሁን ላክልኝ (ወይም /cancel ብለህ አቁም)።\n\n"
+            "✏️ አዲሱን default reply message አሁን ላክልኝ (ወይም cl ብለህ አቁም)።\n\n"
             f"የአሁኑ መልዕክት፦\n{REPLY_MESSAGE}"
         )
 
-    elif text == "/stats":
+    elif text == "ss":
         total_users = len(replied_users)
         total_replies = sum(replied_users.values())
         status = "🌙 ON" if away_mode else "✅ OFF"
@@ -234,27 +261,32 @@ async def handle_away_command(event):
             f"Away mode: {status}\n"
             f"ምላሽ የተደረገላቸው ተጠቃሚዎች: {total_users}\n"
             f"በአጠቃላይ የተላኩ auto-replies: {total_replies}\n"
-            f"ለ Anti-Delete የተያዙ መልዕክቶች: {len(message_cache)}/{MAX_CACHE_SIZE}"
+            f"ለ Anti-Delete የተያዙ መልዕክቶች: {len(message_cache)}/{MAX_CACHE_SIZE}\n"
+            f"Log Channel: `{LOG_CHANNEL}`"
         )
         await event.reply(stats_text)
 
-    elif text == "/all":
+    elif text == "al":
         all_text = (
             "📋 **ያሉት ትዕዛዞች**\n\n"
-            "🌙 /on — Away mode ማብራት\n"
-            "✅ /off — Away mode ማጥፋት\n"
-            "🔄 /reset — ምላሽ የተሰጣቸውን ሰዎች ዝርዝር ማጽዳት\n"
-            "📊 /stats — bot stats ማየት\n"
-            "✏️ /setreply — default reply message መቀየር\n"
-            "❌ /cancel — /setreply ለማቆም\n"
-            "📋 /all — ይህን ዝርዝር ማየት"
+            "🌙 on — Away mode ማብራት\n"
+            "✅ of — Away mode ማጥፋት\n"
+            "🔄 rt — ምላሽ የተሰጣቸውን ሰዎች ዝርዝር ማጽዳት\n"
+            "📊 ss — bot stats ማየት\n"
+            "✏️ sy — default reply message መቀየር\n"
+            "❌ cl — sy ለማቆም\n"
+            "📋 al — ይህን ዝርዝር ማየት"
         )
         await event.reply(all_text)
 
 
 async def set_offline():
+    global last_offline_time
+    if time.time() - last_offline_time < 15:
+        return
     try:
         await client(UpdateStatusRequest(offline=True))
+        last_offline_time = time.time()
     except Exception as e:
         print(f"❌ offline status ማዘጋጀት አልተቻለም፦ {e}")
 
