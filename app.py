@@ -60,7 +60,7 @@ away_mode = False
 awaiting_new_reply = False
 
 
-# 1. አዳዲስ የግል መልዕክቶችን መቀበል (ለ Auto-Reply እና ለ Anti-Delete ማስቀመጥ)
+# 1. አዳዲስ የግል መልዕክቶችን መቀበል (ለ Auto-Reply፣ Anti-Delete እና View-Once)
 @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def handle_incoming_message(event):
     sender = await event.get_sender()
@@ -70,10 +70,10 @@ async def handle_incoming_message(event):
 
     first_name = getattr(sender, "first_name", "ተጠቃሚ")
     username = f"@{sender.username}" if getattr(sender, "username", None) else "Username የለውም"
+    sender_info = f"[{first_name}](tg://user?id={sender.id}) ({username})"
 
     # --- ለ Anti-Delete መልዕክቱን በጊዜያዊ ማህደር (Cache) ማስቀመጥ ---
     if len(message_cache) >= MAX_CACHE_SIZE:
-        # በጣም የቆየውን 1 መልዕክት አጥፍቶ አዲሱን ያስገባል (RAM እንዳይሞላ)
         oldest_key = next(iter(message_cache))
         del message_cache[oldest_key]
 
@@ -85,6 +85,23 @@ async def handle_incoming_message(event):
         "media": event.media,
         "message": event.message,
     }
+
+    # --- View-Once (በሰከንድ የሚጠፋ) ፎቶ/ቪዲዮ ከሆነ ወዲያውኑ ወደ Saved Messages ይልካል ---
+    if getattr(event.media, "ttl_seconds", None):
+        try:
+            file_path = await client.download_media(event.message)
+            if file_path:
+                caption = (
+                    f"⏱️ **View-Once ሚዲያ ተቀምጧል**\n"
+                    f"👤 **ላኪ፦** {sender_info}"
+                )
+                await client.send_file("me", file_path, caption=caption)
+                await set_offline()
+                if os.path.exists(file_path):
+                    os.remove(file_path)
+                print(f"⏱️ ከ {first_name} የተላከ View-Once ሚዲያ ተቀምጧል።")
+        except Exception as e:
+            print(f"❌ View-Once ማውረድ አልተቻለም፦ {e}")
 
     # --- Auto-Reply ክፍል ---
     if not away_mode:
@@ -124,7 +141,6 @@ async def handle_deleted_message(event):
 
             try:
                 if cached["media"]:
-                    # ፎቶ፣ ቪዲዮ፣ ድምጽ (Voice) ወይም ፋይል ከነበረ አውርዶ ወደ Saved Messages ይልካል
                     file_path = await client.download_media(cached["message"])
                     caption = (
                         f"🗑️ **የተሰረዘ ሚዲያ (Anti-Delete)**\n"
@@ -133,18 +149,20 @@ async def handle_deleted_message(event):
                     )
                     if file_path:
                         await client.send_file("me", file_path, caption=caption)
+                        await set_offline()
                         if os.path.exists(file_path):
-                            os.remove(file_path)  # ከሰርቨሩ ላይ ፋይሉን ያጸዳል
+                            os.remove(file_path)
                     else:
                         await client.send_message("me", caption)
+                        await set_offline()
                 else:
-                    # ጽሑፍ ብቻ ከነበረ
                     alert_text = (
                         f"🗑️ **የተሰረዘ መልዕክት (Anti-Delete)**\n"
                         f"👤 **ላኪ፦** {sender_info}\n\n"
                         f"📝 **መልዕክቱ፦**\n{cached['text']}"
                     )
                     await client.send_message("me", alert_text)
+                    await set_offline()
 
                 print(f"🚨 ከ {cached['sender_name']} የተሰረዘ መልዕክት ወደ Saved Messages ተልኳል።")
             except Exception as e:
@@ -243,12 +261,8 @@ async def set_offline():
 
 if __name__ == "__main__":
     print("🚀 የአውቶማቲክ መልዕክት መላኪያ ኮዱ በተሳካ ሁኔታ ተነስቷል...")
-
     keep_alive()
-
     client.start()
     loop.run_until_complete(set_offline())
-
-    print("✨ ሲስተሙ ዝግጁ ነው! (Auto-Reply + Anti-Delete እየሰሩ ነው)...")
-
+    print("✨ ሲስተሙ ዝግጁ ነው! (Auto-Reply + Anti-Delete + View-Once እየሰሩ ነው)...")
     client.run_until_disconnected()
