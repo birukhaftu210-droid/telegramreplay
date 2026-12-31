@@ -218,8 +218,8 @@ async def handle_command(event):
         await event.reply(
             f"✏️ አዲሱን መልዕክት ላክ።\n\nየአሁኑ፦\n{state['reply']}"
         )
-    elif text.upper() == "al":
-        await event.reply(f"on/nof/nsy/nal")
+    elif text == "al":
+        await event.reply(f"on\nof\nsy\nal")
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
     client.start()
