@@ -56,7 +56,7 @@ replied_users = {}
 message_cache = {}
 MAX_CACHE_SIZE = 500
 
-away_mode = False
+away_mode = True
 awaiting_new_reply = False
 
 
