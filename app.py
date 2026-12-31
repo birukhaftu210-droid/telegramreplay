@@ -88,7 +88,7 @@ client = TelegramClient(
 
 async def set_offline(force=False):
     global last_offline_time
-    if not force and time.time() - last_offline_time < 15:
+    if not force and time.time() - last_offline_time < 3:
         return
     try:
         await client(UpdateStatusRequest(offline=True))
@@ -218,6 +218,8 @@ async def handle_command(event):
         await event.reply(
             f"✏️ አዲሱን መልዕክት ላክ።\n\nየአሁኑ፦\n{state['reply']}"
         )
+    elif text.upper() == "al":
+        await event.reply(f"on/nof/nsy/nal")
 if __name__ == "__main__":
     Thread(target=run_flask, daemon=True).start()
     client.start()
